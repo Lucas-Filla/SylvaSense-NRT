@@ -29,7 +29,7 @@ if __name__ == "__main__":
         #squash raw logits into 0.0 to 1.0 percentages
         probabilities = torch.sigmoid(raw_logits)
         #Force anything above 50%/0.5 certainty to 1 (deforestation), else 0
-        prediction_mask = (probabilities > 0.5).float()
+        prediction_mask = (probabilities > 0.3).float()
 
     print("\nGenerating visualization...")
     #prepare prediction for visualization
@@ -58,5 +58,5 @@ if __name__ == "__main__":
 
     plt.tight_layout()
     #Save directly to hard drive
-    plt.savefig("results/inference_result.png")
+    plt.savefig("results/inference_result_0.3.png")
     print("Visualization saved to results/inference_result.png")
