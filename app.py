@@ -1,18 +1,22 @@
 import json
 import os
-from datetime import date, timedelta
+from datetime import date
 
-import ee
 import folium
 import numpy as np
+import requests
 import streamlit as st
-from rasterio.io import MemoryFile
+from rasterio.errors import RasterioError
 from rasterio.transform import array_bounds
 from streamlit_folium import st_folium
 
 from inference import to_rgb
-from src.data_pipeline import U_NET_BANDS, download, get_aoi, get_change_image, get_grid, init_ee
-from src.predict import WEIGHTS, find_clearings, load_model, predict
+from src.data_pipeline import get_grid
+from src.nrt import list_clearings, scan
+from src.patterns import MODEL, cleared_map, fishbone_score
+from src.predict import WEIGHTS, load_model
+
+NEW, OLD = '#ff3b30', '#ffb000'
 
 
 @st.cache_resource
@@ -20,64 +24,60 @@ def get_model():
     return load_model()
 
 
-@st.cache_resource
-def connect():
-    init_ee()
+@st.cache_data(ttl=6 * 3600, max_entries=5, show_spinner=False)
+def run_scan(longitude, latitude, size, end, days):
+    bar = st.progress(0.0, "Building the 'before' picture from last year's dry season...")
+    result = scan(get_model()[0], longitude, latitude, size, end, days,
+                  progress=lambda done, day: bar.progress(done, f"Checking the satellite pass from {day}..."))
+    bar.empty()
+    return result
 
 
-def years_back(day, years):
-    try:
-        return day.replace(year=day.year - years)
-    except ValueError: #Feb 29
-        return day.replace(year=day.year - years, day=28)
+@st.cache_data(max_entries=50, show_spinner="Looking for fishbone patterns in the surrounding 50 km...")
+def surroundings(longitude, latitude):
+    area = cleared_map(longitude, latitude)
+    return area, fishbone_score(area)
 
 
-@st.cache_data(ttl=3600, max_entries=20, show_spinner=False)
-def scan(longitude, latitude, size, end, days, years):
-    """Downloads before/after imagery and runs the U-Net on it"""
-    connect()
-    after = (end - timedelta(days=days), end)
-    before = tuple(years_back(d, years) for d in after)
-    windows = [tuple(d.isoformat() for d in w) for w in (before, after)]
-
-    image = get_change_image(get_aoi(longitude, latitude, size), *windows)
-    raw = download(image, U_NET_BANDS + ['VALID'], longitude, latitude, size)
-    valid = raw[-1] == 1
-    probability = predict(get_model()[0], raw[:-1])
-    return raw[:-1], valid, probability, windows
+def shape_name(straightness):
+    return "Straight-edged" if straightness > .7 else "Irregular"
 
 
-def to_geotiff(mask, transform):
-    with MemoryFile() as memory:
-        with memory.open(driver='GTiff', height=mask.shape[0], width=mask.shape[1], count=1,
-                         dtype='uint8', crs='EPSG:4326', transform=transform, compress='lzw') as f:
-            f.write(mask.astype(np.uint8), 1)
-        return memory.read()
+def when(clearing, key):
+    #loss from before the scan window has no real date, only the day we first noticed it
+    return clearing[key] if clearing['new'] else 'before this scan'
 
 
 def to_geojson(clearings):
-    return json.dumps({'type': 'FeatureCollection', 'features': [
-        {'type': 'Feature', 'geometry': c['geometry'], 'properties': {'hectares': round(c['hectares'], 2)}}
-        for c in clearings
-    ]})
+    return json.dumps({'type': 'FeatureCollection', 'features': [{
+        'type': 'Feature', 'geometry': c['geometry'],
+        'properties': {
+            'hectares': round(c['hectares'], 2),
+            'status': 'New' if c['new'] else 'Older',
+            'last_seen_as_forest': when(c, 'last_forest'),
+            'confirmed': when(c, 'confirmed'),
+            'shape': shape_name(c['straightness']),
+        }} for c in clearings]})
 
 
-def build_map(raw, valid, clearings, transform, windows):
-    size = raw.shape[1]
+def build_map(result, clearings, transform):
+    size = result['before'].shape[1]
     west, south, east, north = array_bounds(size, size, transform)
     bounds = [[south, west], [north, east]]
 
     m = folium.Map(tiles=None)
     folium.TileLayer('OpenStreetMap', name='Street map').add_to(m)
-    for when, (start, end) in zip(('before', 'after'), windows):
+    both = np.concatenate([result['before'], result['after']])
+    for date_name, name in (('before', 'Last year'), ('after', 'Newest clear view')):
         #folium distorts the colors of anything that isn't already 8-bit RGBA. Cloudy pixels are see-through
-        rgba = (np.dstack([to_rgb(raw, when), valid]) * 255).astype(np.uint8)
-        folium.raster_layers.ImageOverlay(rgba, bounds, name=f"{when.title()} ({start} to {end})").add_to(m)
+        rgba = (np.dstack([to_rgb(both, date_name), result['visible']]) * 255).astype(np.uint8)
+        folium.raster_layers.ImageOverlay(rgba, bounds, name=name).add_to(m)
     if clearings:
+        fields = ['hectares', 'status', 'last_seen_as_forest', 'confirmed', 'shape']
         folium.GeoJson(
-            to_geojson(clearings), name='Detected forest loss',
-            style_function=lambda _: {'color': '#ff3b30', 'weight': 2, 'fillOpacity': 0.25},
-            tooltip=folium.GeoJsonTooltip(['hectares'], ['Hectares'])
+            to_geojson(clearings), name='Forest loss (red = new, orange = older)',
+            style_function=lambda f: {'color': NEW if f['properties']['status'] == 'New' else OLD, 'weight': 2, 'fillOpacity': 0.2},
+            tooltip=folium.GeoJsonTooltip(fields, ['Hectares', 'Status', 'Last seen as forest', 'Confirmed', 'Shape'])
         ).add_to(m)
     folium.LayerControl(collapsed=False).add_to(m)
     m.fit_bounds(bounds)
@@ -86,61 +86,65 @@ def build_map(raw, valid, clearings, transform, windows):
 
 st.set_page_config(page_title="SylvaSense NRT", layout="wide")
 st.title("SylvaSense NRT: Amazon Rainforest Monitoring")
-st.write("Compares recent Sentinel-2 imagery with the same season in an earlier year and flags new forest loss.")
+st.write("Checks every new Sentinel-2 pass for forest loss, and looks for the road patterns that come with it.")
 
 if not os.path.exists(WEIGHTS):
-    st.error(f"No trained model found at {WEIGHTS}. Run train.py first.")
+    st.error(f"No trained model found at {WEIGHTS}.")
     st.stop()
 
 with st.sidebar.form("settings"):
     st.header("Target Settings")
-    longitude = st.number_input("Longitude", -180.0, 180.0, -63.90, format="%.4f")
-    latitude = st.number_input("Latitude", -60.0, 60.0, -8.76, format="%.4f")
-    width_km = st.slider("Area width (km)", 3, 15, 8)
+    longitude = st.number_input("Longitude", -80.0, -45.0, -63.90, format="%.4f")
+    #north of the equator June-September is the rainy season, so the "before" picture would be cloudy
+    latitude = st.number_input("Latitude", -18.0, 0.0, -8.76, format="%.4f")
+    width_km = st.slider("Area width (km)", 6, 13, 8)
     end = st.date_input("Latest date", date.today(), min_value=date(2020, 1, 1), max_value=date.today())
-    days = st.slider("Days of imagery to combine", 30, 180, 90, step=15,
-                     help="Longer windows see through more cloud, shorter ones are more recent")
-    years = st.radio("Compare with", [1, 2], format_func=lambda n: f"{n} year{'s' if n > 1 else ''} earlier", horizontal=True)
+    days = st.slider("Days to look back", 30, 120, 60, step=15, help="Loss inside this window is marked new")
     if st.form_submit_button("Run scan", type="primary"):
-        st.session_state.scan_settings = (longitude, latitude, width_km * 100, end, days, years)
+        st.session_state.scan_settings = (longitude, latitude, width_km * 100, end, days)
 
 #Settings live in session_state because clicking the map reruns this whole script
 if 'scan_settings' not in st.session_state:
     st.info("Pick a location in the sidebar and press **Run scan**.")
     st.stop()
 
-longitude, latitude, size, end, days, years = st.session_state.scan_settings
+longitude, latitude, size, end, days = st.session_state.scan_settings
 try:
-    with st.spinner("Downloading satellite imagery and running the U-Net..."):
-        raw, valid, probability, windows = scan(longitude, latitude, size, end, days, years)
-except (ValueError, RuntimeError, ee.EEException) as e:
+    result = run_scan(longitude, latitude, size, end, days)
+    area, fishbone = surroundings(longitude, latitude)
+except (ValueError, RasterioError, requests.RequestException) as e:
     st.error(f"Scan failed: {e}")
     st.stop()
 
-threshold = st.slider("Detection threshold", 0.05, 0.95, float(get_model()[1]), step=0.05,
-                      help="Lower catches more clearings but raises more false alarms")
+threshold = st.slider("Detection threshold", 0.1, 0.9, float(get_model()[1]), step=0.05,
+                      help="Lower catches more but raises more false alarms")
 transform = get_grid(longitude, latitude, size)
-clearings = find_clearings((probability > threshold) & valid, transform, latitude)
-total = sum(c['hectares'] for c in clearings)
-clear_view = valid.mean()
+clearings = list_clearings(result, threshold, transform, latitude)
+new = [c for c in clearings if c['new']]
 
-a, b, c = st.columns(3)
-a.metric("Forest loss detected", f"{total:,.1f} ha")
-b.metric("Separate clearings", len(clearings))
-c.metric("Area with a clear view", f"{clear_view:.0%}")
-if clear_view < 0.8:
-    st.warning("Clouds hid part of this area, so some clearings may be missing. Try combining more days.")
+a, b, c, d = st.columns(4)
+a.metric("New forest loss", f"{sum(x['hectares'] for x in new):,.1f} ha")
+b.metric("New clearings", len(new))
+c.metric("Newest usable photo", result['dates'][-1])
+d.metric("Fishbone pattern nearby", "Yes" if fishbone > MODEL['threshold'] else "No", help=f"Score: {fishbone:.2f} out of 1")
 
-st_folium(build_map(raw, valid, clearings, transform, windows), height=600, use_container_width=True, returned_objects=[])
-st.caption("Red outlines are model predictions, not confirmed deforestation. "
-           "The model can't tell whether clearing was legal, and fire or flooding can look similar.")
+st_folium(build_map(result, clearings, transform), height=600, use_container_width=True, returned_objects=[])
+st.caption(f"Based on {len(result['dates'])} usable satellite passes since {result['dates'][0]}. Outlines are model predictions, "
+           "not proof. Loss is confirmed after two clear views in a row, so cloudy weeks cause delays. "
+           "A fishbone pattern is a sign of road-driven settlement, not evidence that clearing was illegal.")
 
-if clearings:
-    st.subheader("Largest clearings")
-    st.dataframe([
-        {'Hectares': round(c['hectares'], 1), 'Latitude': round(c['latitude'], 5), 'Longitude': round(c['longitude'], 5)}
-        for c in clearings[:20]
-    ], hide_index=True)
-    left, right = st.columns(2)
-    left.download_button("Download outlines (GeoJSON)", to_geojson(clearings), "clearings.geojson")
-    right.download_button("Download mask (GeoTIFF)", to_geotiff((probability > threshold) & valid, transform), "clearings.tif")
+left, right = st.columns([2, 1])
+with left:
+    st.subheader("Clearings")
+    if clearings:
+        st.dataframe([{
+            'Status': 'New' if x['new'] else 'Older', 'Hectares': round(x['hectares'], 1),
+            'Last seen as forest': when(x, 'last_forest'), 'Confirmed': when(x, 'confirmed'),
+            'Shape': shape_name(x['straightness']), 'Latitude': round(x['latitude'], 5), 'Longitude': round(x['longitude'], 5),
+        } for x in clearings], hide_index=True)
+        st.download_button("Download outlines (GeoJSON)", to_geojson(clearings), "clearings.geojson")
+    else:
+        st.write("No forest loss found.")
+with right:
+    st.subheader("Surrounding 50 km")
+    st.image(area, caption="White = cleared by the end of 2025", clamp=True, use_container_width=True)
