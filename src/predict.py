@@ -3,11 +3,10 @@ import torch
 from rasterio.features import shapes, sieve
 from shapely.geometry import shape
 
-from src.data_pipeline import U_NET_BANDS, normalize
+from src.data_pipeline import normalize
 from src.models.unet import UNet
 
-WEIGHTS = "weights/unet_change.pth"
-
+WEIGHTS = "weights/unet_nrt.pth"
 
 def get_device():
     return torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
@@ -17,7 +16,7 @@ def load_model(path=WEIGHTS, device=None):
     """Returns the trained model and the probability cutoff picked during training"""
     device = device or get_device()
     checkpoint = torch.load(path, map_location=device, weights_only=True)
-    model = UNet(in_channels=len(U_NET_BANDS), out_channels=1).to(device)
+    model = UNet(width=checkpoint.get('width', 64)).to(device)
     model.load_state_dict(checkpoint['model'])
     model.eval()
     return model, checkpoint['threshold']

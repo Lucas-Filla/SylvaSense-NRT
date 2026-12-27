@@ -25,7 +25,7 @@ if __name__ == "__main__":
     X, y = np.load('data/X_test.npy', mmap_mode='r'), np.load('data/y_test.npy', mmap_mode='r')
     patch = args.patch if args.patch is not None else int((y == 1).sum(axis=(1, 2, 3)).argmax())
 
-    model, threshold = load_model()
+    model, threshold = load_model("weights/unet_change.pth")
     prediction = predict(model, X[patch]) > threshold
 
     panels = [

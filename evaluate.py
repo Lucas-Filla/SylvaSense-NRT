@@ -40,7 +40,7 @@ if __name__ == "__main__":
         cutoff = best_threshold(val_score, y_val, candidates)
         results[name] = scores(confusion(method(X_test) > cutoff, y_test))
 
-    model, threshold = load_model()
+    model, threshold = load_model("weights/unet_change.pth")
     probs, labels = predict_all(model, DataLoader(ChangeDataset('test'), batch_size=8), get_device())
     results['U-Net'] = scores(confusion(probs > threshold, labels))
 

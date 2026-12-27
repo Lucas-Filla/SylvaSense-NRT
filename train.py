@@ -10,8 +10,10 @@ from torch.utils.data import DataLoader, Dataset
 from src.data_pipeline import normalize
 from src.metrics import IGNORE, best_threshold, confusion, scores
 from src.models.unet import UNet
-from src.predict import WEIGHTS, get_device
+from src.predict import get_device
 
+#The dashboard uses a different model, trained on single photos, so this one gets its own file
+WEIGHTS = "weights/unet_change.pth"
 
 class ChangeDataset(Dataset):
     def __init__(self, split, augment=False):
