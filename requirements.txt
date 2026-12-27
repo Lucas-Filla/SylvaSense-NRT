@@ -6,6 +6,7 @@ shapely>=2.0.2
 # --- Deep Learning & Math ---
 torch>=2.3.0
 numpy>=1.26.0
+scipy>=1.11.0
 
 # --- Dashboard & Plots ---
 streamlit>=1.37.0
@@ -15,4 +16,5 @@ matplotlib>=3.8.0
 
 # --- Utilities ---
 python-dotenv>=1.0.0
+requests>=2.31.0
 pytest>=8.0.0
