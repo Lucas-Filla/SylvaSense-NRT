@@ -1,62 +1,46 @@
-import torch
-import numpy as np
-import matplotlib.pyplot as plt
+"""Saves a side-by-side picture of the model's prediction on a held-out test patch"""
+import argparse
+import os
 
-#Imports UNet architecture from /src/
-from src.models.unet import UNet
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+from src.data_pipeline import U_NET_BANDS
+from src.predict import load_model, predict
+
+
+def to_rgb(raw, when):
+    """True color picture from a raw (12, H, W) image. when = 'before' or 'after'"""
+    rgb = np.stack([raw[U_NET_BANDS.index(f"{b}_{when}")] for b in ('B4', 'B3', 'B2')], axis=-1)
+    return np.clip(rgb / 2500.0, 0, 1)
+
 
 if __name__ == "__main__":
-    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
-    print(f"Inferring on device: {device}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--patch', type=int, help="test patch number (default: the one with the most deforestation)")
+    args = parser.parse_args()
 
-    model = UNet(in_channels=6, out_channels=1).to(device)
-    #load weights from trained models
-    model.load_state_dict(torch.load("weights/unet_production_weights.pth", weights_only=True))
-    #locks model for testing
-    model.eval()
+    X, y = np.load('data/X_test.npy', mmap_mode='r'), np.load('data/y_test.npy', mmap_mode='r')
+    patch = args.patch if args.patch is not None else int((y == 1).sum(axis=(1, 2, 3)).argmax())
 
-    print("\nLoading test sample...")
-    #Load first 6-channel image and corresponsding ground truth
-    X_sample = np.load('data/X_gee_train.npy')[0]
-    y_sample = np.load('data/y_gee_train.npy')[0]
-    #Conver to PyTorch tensor
-    #Unsqueeze fakes a batch size of 1, turning shape (6, 256, 256) into (1, 6, 256, 256)
-    X_tensor = torch.tensor(X_sample, dtype=torch.float32).unsqueeze(0).to(device)
+    model, threshold = load_model()
+    prediction = predict(model, X[patch]) > threshold
 
-    print("Inferring...")
-    with torch.no_grad():
-        raw_logits = model(X_tensor)
-        #squash raw logits into 0.0 to 1.0 percentages
-        probabilities = torch.sigmoid(raw_logits)
-        #Force anything above 50%/0.5 certainty to 1 (deforestation), else 0
-        prediction_mask = (probabilities > 0.3).float()
+    panels = [
+        ("Before (2023)", to_rgb(X[patch], 'before')),
+        ("After (2025)", to_rgb(X[patch], 'after')),
+        ("Hansen 2024 loss", y[patch, 0] == 1),
+        ("U-Net prediction", prediction),
+    ]
+    fig, axes = plt.subplots(1, 4, figsize=(16, 4.5))
+    for ax, (title, image) in zip(axes, panels):
+        ax.imshow(image, cmap="gray", vmin=0, vmax=1)
+        ax.set_title(title)
+        ax.axis("off")
 
-    print("\nGenerating visualization...")
-    #prepare prediction for visualization
-    pred_vis = prediction_mask.squeeze().cpu().numpy()
-    #prepare ground truth
-    gt_vis = y_sample.squeeze()
-    #satellite image
-    #first 3 channels for visual approx. and transpose to Height, Width, Channels
-    sat_vis = X_sample[:3, :, :].transpose(1, 2, 0)
-    #normalize raw array to clean 0.0-1.0 scale so Matplotlib renders it correctly
-    sat_vis = (sat_vis - sat_vis.min()) / (sat_vis.max() - sat_vis.min() + 1e-8)
-
-    fig, axes = plt.subplots(1, 3, figsize=(15,5))
-
-    axes[0].imshow(sat_vis)
-    axes[0].set_title("Satellite Input (approx.)")
-    axes[0].axis("off")
-
-    axes[1].imshow(gt_vis, cmap="gray")
-    axes[1].set_title("Hansen Ground Truth")
-    axes[1].axis("off")
-
-    axes[2].imshow(pred_vis, cmap="gray")
-    axes[2].set_title("U-Net Prediction")
-    axes[2].axis("off")
-
+    os.makedirs("results", exist_ok=True)
     plt.tight_layout()
-    #Save directly to hard drive
-    plt.savefig("results/inference_result_0.3.png")
-    print("Visualization saved to results/inference_result.png")
+    plt.savefig("results/example.png", dpi=120)
+    print(f"Test patch {patch} saved to results/example.png")
