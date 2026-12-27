@@ -1,8 +1,5 @@
-from typing import Any
-
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 class DoubleConv(nn.Module):
     """(Convolution => batch normalization => ReLU) * 2"""
@@ -21,11 +18,11 @@ class DoubleConv(nn.Module):
         return self.double_conv(x)
 
 class UNet(nn.Module):
-    def __init__(self, in_channels=6, out_channels=1 ): #takes the 6 sentinel/NDVI bands and outputs 1 mask
+    def __init__(self, in_channels=12, out_channels=1): #takes 6 sentinel/NDVI bands from before + 6 from after and outputs 1 mask
         super().__init__() #to track the network's parameters
 
         #Encoding (contracting path)
-        self.inc = DoubleConv(in_channels, 64) #scales the 6 channels to 64 feature maps
+        self.inc = DoubleConv(in_channels, 64) #scales the 12 channels to 64 feature maps
         self.down1 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(64, 128)) #1/2 spacial size, 2x channels
         self.down2 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(128, 256)) #again 
         self.down3 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(256, 512)) #again 
@@ -79,9 +76,9 @@ class UNet(nn.Module):
         return logits
 
 if __name__ == "__main__":
-    model = UNet(in_channels=6, out_channels=1)
+    model = UNet()
     #simulate
-    dummy_input = torch.randn(1, 6, 256, 256)
+    dummy_input = torch.randn(1, 12, 256, 256)
     output = model(dummy_input)
 
     print(f"Incoming tensor shape: {dummy_input.shape}")
