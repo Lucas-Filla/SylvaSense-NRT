@@ -107,7 +107,7 @@ def main():
             if val['deforestation_iou'] > best:
                 best = val['deforestation_iou']
                 weights = {k: v.half() if v.is_floating_point() else v for k, v in model.state_dict().items()}
-                torch.save({'model': weights, 'width': args.width, 'threshold': .5}, args.out)
+                torch.save({'model': weights, 'width': args.width, 'threshold': .3}, args.out)
     print(f"Best val IoU: {best:.4f}. Saved to {args.out}")
 
 
