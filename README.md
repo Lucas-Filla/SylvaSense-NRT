@@ -7,6 +7,7 @@ NRT = Near-real-time
 SylvaSense NRT checks every new ***Sentinel-2*** satellite pass over the Amazon for forest loss. A ***U-Net*** compares each photo with last year's dry season, and loss is confirmed once two clear photos in a row agree. It also looks at the surrounding 50 km for the "fishbone" road pattern that often comes with deforestation.
 
 ![Dashboard](results/dashboard.png)
+*A scan in Pará, Brazil, from October 2026. Much of the loss here looks like fire damage spreading from the road, and smoke can make the outlines larger than the real area.*
 
 ## Results
 
