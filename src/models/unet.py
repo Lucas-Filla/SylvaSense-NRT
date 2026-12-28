@@ -1,8 +1,5 @@
-from typing import Any
-
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 class DoubleConv(nn.Module):
     """(Convolution => batch normalization => ReLU) * 2"""
@@ -21,33 +18,35 @@ class DoubleConv(nn.Module):
         return self.double_conv(x)
 
 class UNet(nn.Module):
-    def __init__(self, in_channels=6, out_channels=1 ): #takes the 6 sentinel/NDVI bands and outputs 1 mask
+    #width = feature maps in the first block. Every deeper block doubles it
+    def __init__(self, in_channels=12, out_channels=1, width=64): #takes 6 sentinel/NDVI bands from before + 6 from after and outputs 1 mask
         super().__init__() #to track the network's parameters
+        w = width
 
         #Encoding (contracting path)
-        self.inc = DoubleConv(in_channels, 64) #scales the 6 channels to 64 feature maps
-        self.down1 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(64, 128)) #1/2 spacial size, 2x channels
-        self.down2 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(128, 256)) #again 
-        self.down3 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(256, 512)) #again 
+        self.inc = DoubleConv(in_channels, w) #scales the 12 channels to w feature maps
+        self.down1 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(w, w*2)) #1/2 spacial size, 2x channels
+        self.down2 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(w*2, w*4)) #again
+        self.down3 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(w*4, w*8)) #again
 
         #bottleneck
-        self.down4 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(512, 1024)) #again 
+        self.down4 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(w*8, w*16)) #again
 
         #decoder (expanding path)
-        self.up1 = nn.ConvTranspose2d(1024, 512, kernel_size=2, stride=2) #First up convolution, d2x spatial size, 1/2 channels
-        self.conv_up1 = DoubleConv(1024, 512) #merges up-sampled features w skip connection features
+        self.up1 = nn.ConvTranspose2d(w*16, w*8, kernel_size=2, stride=2) #First up convolution, 2x spatial size, 1/2 channels
+        self.conv_up1 = DoubleConv(w*16, w*8) #merges up-sampled features w skip connection features
 
-        self.up2 = nn.ConvTranspose2d(512, 256, kernel_size=2, stride=2)
-        self.conv_up2 = DoubleConv(512, 256)
+        self.up2 = nn.ConvTranspose2d(w*8, w*4, kernel_size=2, stride=2)
+        self.conv_up2 = DoubleConv(w*8, w*4)
 
-        self.up3 = nn.ConvTranspose2d(256, 128, kernel_size=2, stride=2)
-        self.conv_up3 = DoubleConv(256, 128)
+        self.up3 = nn.ConvTranspose2d(w*4, w*2, kernel_size=2, stride=2)
+        self.conv_up3 = DoubleConv(w*4, w*2)
 
-        self.up4 = nn.ConvTranspose2d(128, 64, kernel_size=2, stride=2)
-        self.conv_up4 = DoubleConv(128, 64)
+        self.up4 = nn.ConvTranspose2d(w*2, w, kernel_size=2, stride=2)
+        self.conv_up4 = DoubleConv(w*2, w)
 
-        #Final output layer --- 64 feature maps -> 1 channel target  mask
-        self.outc = nn.Conv2d(64, out_channels, kernel_size=1)
+        #Final output layer --- w feature maps -> 1 channel target  mask
+        self.outc = nn.Conv2d(w, out_channels, kernel_size=1)
 
     def forward(self, x): #defines path image takes through network
         #encoder
@@ -79,9 +78,9 @@ class UNet(nn.Module):
         return logits
 
 if __name__ == "__main__":
-    model = UNet(in_channels=6, out_channels=1)
+    model = UNet()
     #simulate
-    dummy_input = torch.randn(1, 6, 256, 256)
+    dummy_input = torch.randn(1, 12, 256, 256)
     output = model(dummy_input)
 
     print(f"Incoming tensor shape: {dummy_input.shape}")

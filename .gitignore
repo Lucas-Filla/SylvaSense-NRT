@@ -14,11 +14,11 @@ data/
 *.tif
 *.tiff
 results/
-weights/
-
-#PyTorch model weights
-*.pth
 
 # GEE Credentials
 .credentials/
 .env
+
+#Only the final trained model goes on GitHub
+*.pth
+!weights/unet_nrt.pth
